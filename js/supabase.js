@@ -61,6 +61,66 @@ export async function updateProduct(id, { name, spec, unit }) {
   return data;
 }
 
+// 只改库存顺序。expected 是修改前读到的旧编号：
+// 带上它可避免覆盖另一台设备刚刚做过的调整；返回 null 表示没有命中（已被改动或已删除）。
+export async function updateProductOrder(id, displayOrder, expected) {
+  let query = getClient()
+    .from('products')
+    .update({ display_order: displayOrder, updated_at: new Date().toISOString() })
+    .eq('id', id);
+  if (expected !== undefined) {
+    query = expected === null ? query.is('display_order', null) : query.eq('display_order', expected);
+  }
+  const { data, error } = await query.select('id, display_order');
+  if (error) throw error;
+  return data?.[0] || null;
+}
+
+async function readProductOrders(ids) {
+  const { data, error } = await getClient()
+    .from('products')
+    .select('id, display_order')
+    .in('id', ids);
+  if (error) throw error;
+  return new Map((data || []).map(row => [row.id, Number(row.display_order)]));
+}
+
+// 交换相邻两个商品的顺序。逐条带旧值条件写入，失败时读回真实状态再决定是否补偿，
+// 避免两次请求之间丢响应时误回滚已经生效的修改。
+export async function swapProductOrder(first, second) {
+  const a = { id: first?.id, display_order: Number(first?.display_order) };
+  const b = { id: second?.id, display_order: Number(second?.display_order) };
+  if (!a.id || !b.id || a.id === b.id) throw new Error('无法交换这两个商品的顺序');
+  if (!Number.isSafeInteger(a.display_order) || a.display_order <= 0 ||
+      !Number.isSafeInteger(b.display_order) || b.display_order <= 0) {
+    throw Object.assign(new Error('商品顺序尚未初始化，请刷新后重试'), { code: 'ORDER_NOT_READY' });
+  }
+
+  try {
+    const firstRow = await updateProductOrder(a.id, b.display_order, a.display_order);
+    if (!firstRow) throw Object.assign(new Error('商品顺序已在其他设备变化，请刷新后重试'), { code: 'ORDER_CHANGED' });
+    const secondRow = await updateProductOrder(b.id, a.display_order, b.display_order);
+    if (!secondRow) throw Object.assign(new Error('商品顺序已在其他设备变化，请刷新后重试'), { code: 'ORDER_CHANGED' });
+    return;
+  } catch (error) {
+    let current = null;
+    try { current = await readProductOrders([a.id, b.id]); } catch (_) {}
+    // 两次写入其实都已生效（只是响应丢了）：按成功处理。
+    if (current && current.get(a.id) === b.display_order && current.get(b.id) === a.display_order) return;
+    // 第一条已改、第二条未改：把第一条恢复原值。
+    if (!current || current.get(a.id) === b.display_order) {
+      try {
+        await updateProductOrder(a.id, a.display_order);
+      } catch (_) {
+        throw Object.assign(new Error('排序保存失败，且无法自动恢复，请刷新核对'), {
+          code: 'ORDER_ROLLBACK_FAILED', cause: error
+        });
+      }
+    }
+    throw error;
+  }
+}
+
 export async function deleteProduct(id) {
   const { error } = await getClient()
     .from('products')

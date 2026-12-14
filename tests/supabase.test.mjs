@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 const tables = {};
 const calls = [];
 let failure = null;
+const failOnCalls = new Set();
+const callHooks = new Map();
 class Query {
  constructor(table){this.table=table;this.start=0;this.end=999;this.filters=[];this.ops=[];}
  select(){return this;} order(){return this;}
@@ -19,9 +21,12 @@ class Query {
  update(fields){this.patch=fields;return this;}
  then(resolve,reject){
    calls.push(this);
+   const callNo = calls.length;
+   callHooks.get(callNo)?.();
+   const error = failOnCalls.has(callNo) ? new Error('network down') : failure;
    const data=(tables[this.table]||[]).filter(row=>this.filters.every(fn=>fn(row))).slice(this.start,this.end+1);
-   if(this.patch && !failure) data.forEach(row=>Object.assign(row,this.patch));
-   return Promise.resolve({data:structuredClone(data),error:failure}).then(resolve,reject);
+   if(this.patch && !error) data.forEach(row=>Object.assign(row,this.patch));
+   return Promise.resolve({data:structuredClone(data),error}).then(resolve,reject);
  }
 }
 globalThis.window = {supabase:{createClient:()=>({from:table=>new Query(table)})}};
@@ -166,4 +171,48 @@ test('protected movements and invalid product, customer or quantity are rejected
  try { await assert.rejects(api.updateLedgerRecord('inbound',original,target),/network down/); }
  finally { failure=null; }
  assert.deepEqual(tables.inbound_records,[original]);
+});
+
+test('product order updates only apply when the previous value still matches',async()=>{
+ tables.products=[{id:'a',name:'甲',display_order:1},{id:'b',name:'乙',display_order:2}];
+ calls.length=0;failOnCalls.clear();callHooks.clear();failure=null;
+ const updated=await api.updateProductOrder('a',2,1);
+ assert.equal(updated.display_order,2);
+ assert.equal(tables.products.find(p=>p.id==='a').display_order,2);
+ assert.equal(await api.updateProductOrder('a',3,1),null);
+ assert.equal(tables.products.find(p=>p.id==='a').display_order,2);
+});
+
+test('swapping product order persists both rows and restores the first when the second write fails',async()=>{
+ tables.products=[{id:'a',name:'甲',display_order:1},{id:'b',name:'乙',display_order:2}];
+ calls.length=0;failOnCalls.clear();callHooks.clear();failure=null;
+ await api.swapProductOrder({id:'a',display_order:1},{id:'b',display_order:2});
+ assert.deepEqual(tables.products.map(p=>p.display_order),[2,1]);
+
+ tables.products=[{id:'a',name:'甲',display_order:1},{id:'b',name:'乙',display_order:2}];
+ calls.length=0;failOnCalls.add(2);
+ await assert.rejects(api.swapProductOrder({id:'a',display_order:1},{id:'b',display_order:2}),/network down/);
+ assert.deepEqual(tables.products.map(p=>p.display_order),[1,2]);
+ failOnCalls.clear();
+});
+
+test('a lost response for the second order write is confirmed from the database instead of rolled back',async()=>{
+ tables.products=[{id:'a',name:'甲',display_order:1},{id:'b',name:'乙',display_order:2}];
+ calls.length=0;failOnCalls.clear();callHooks.clear();failure=null;
+ failOnCalls.add(2);
+ callHooks.set(2,()=>{tables.products[1].display_order=1;});
+ await api.swapProductOrder({id:'a',display_order:1},{id:'b',display_order:2});
+ assert.deepEqual(tables.products.map(p=>p.display_order),[2,1]);
+ failOnCalls.clear();callHooks.clear();
+});
+
+test('a failed swap that cannot be compensated reports it clearly and rejects unusable order values',async()=>{
+ tables.products=[{id:'a',name:'甲',display_order:1},{id:'b',name:'乙',display_order:2}];
+ calls.length=0;failOnCalls.clear();callHooks.clear();failure=null;
+ failOnCalls.add(2);failOnCalls.add(4);
+ await assert.rejects(api.swapProductOrder({id:'a',display_order:1},{id:'b',display_order:2}),error=>error.code==='ORDER_ROLLBACK_FAILED');
+ failOnCalls.clear();
+ calls.length=0;
+ await assert.rejects(api.swapProductOrder({id:'a',display_order:null},{id:'b',display_order:2}),error=>error.code==='ORDER_NOT_READY');
+ assert.equal(calls.length,0);
 });

@@ -3,7 +3,8 @@
 // ============================================
 
 import state, { getState, setState } from './store.js';
-import * as DB from './supabase.js?v=28';
+import * as DB from './supabase.js?v=29';
+import { orderedEntries, moveEntry, needsNormalize } from './stock-order.js?v=29';
 import { parseQuickEntry, resolveProducts, parseExcelData, findProduct, findCustomer, matchingProducts, matchingCustomers, suggestedCustomers, searchProducts } from './parser.js?v=26';
 import { initSync, getPendingCount } from './sync.js';
 import { initOpeningImport } from './opening-ui.js';
@@ -25,6 +26,11 @@ const savedIntents = Array.isArray(recoveredWorkspace?.intents)
 const saveIntents = createSaveIntents(savedIntents);
 let workspaceReady = false;
 let workspaceWarningShown = false;
+
+// 库存排序模式：进入后每个商品显示上移/下移，搜索暂停使用。
+let stockOrdering = false;
+let stockOrderSaving = false;
+let stockOrderSavedSearch = '';
 
 // 全局暴露
 window._showToast = showToast;
@@ -254,6 +260,9 @@ function bindEvents() {
   document.getElementById('stockSearch').addEventListener('input', debounce(renderStock, 300));
   document.getElementById('customerSearch').addEventListener('input', debounce(renderCustomers, 300));
 
+  // 库存排序
+  document.getElementById('stockOrderToggle').addEventListener('click', toggleStockOrdering);
+
   // 入库模式
   document.getElementById('inboundModeForm').addEventListener('click', () => switchInboundMode('form'));
   document.getElementById('inboundModeQuick').addEventListener('click', () => switchInboundMode('quick'));
@@ -477,11 +486,17 @@ async function renderDashboard() {
 // ==================== 📦 库存 ====================
 
 async function renderStock() {
+  // 交换写入期间由 moveStockItem 独占界面，避免实时订阅画出一半的中间顺序。
+  if (stockOrderSaving) return;
   const search = document.getElementById('stockSearch')?.value || '';
   const container = document.getElementById('stockList');
   try {
     const allStock = await DB.fetchCurrentStock();
-    const stockData = allStock.filter(item => item.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+    const orderedStock = stockOrdering ? orderedEntries(allStock) : allStock;
+    const stockData = stockOrdering
+      ? orderedStock
+      : orderedStock.filter(item => item.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+    container.classList.toggle('stock-ordering', stockOrdering);
     const totals = new Map();
     for (const item of allStock) {
       const unit = item.unit || '件';
@@ -489,39 +504,57 @@ async function renderStock() {
     }
     const totalText = [...totals].map(([unit, quantity]) =>
       `<strong>${formatNum(quantity)}</strong><span>${escapeHtml(unit)}</span>`).join('<span class="stock-summary-divider">·</span>');
+    const countText = stockOrdering
+      ? `调整模式：共 ${allStock.length} 个商品`
+      : `共 ${allStock.length} 个商品${search.trim() ? `，找到 ${stockData.length} 个` : ''}`;
     document.getElementById('stockSummary').innerHTML =
-      `<span>总库存</span><span class="stock-summary-total">${totalText || '<strong>0</strong><span>件</span>'}</span><span class="stock-summary-count">共 ${allStock.length} 个商品${search.trim() ? `，找到 ${stockData.length} 个` : ''}</span>`;
+      `<span>总库存</span><span class="stock-summary-total">${totalText || '<strong>0</strong><span>件</span>'}</span><span class="stock-summary-count">${countText}</span>`;
     setDatabaseStatus(true);
     setState('stockCache', stockData);
     if (stockData.length === 0) {
       container.innerHTML = `<div class="empty-state"><div class="empty-icon">📦</div><p>${search ? '没有找到匹配的商品' : '还没有商品，点右上角＋添加'}</p></div>`;
       return;
     }
-    container.innerHTML = stockData.map(item => {
+    container.innerHTML = stockData.map((item, index) => {
       const qtyClass = item.stock_qty > 0 ? 'qty-positive' : item.stock_qty < 0 ? 'qty-negative' : 'qty-zero';
+      const position = index + 1;
       return `
-        <div class="card stock-card" data-product-id="${item.id}">
+        <div class="card stock-card" data-product-id="${item.id}" data-name="${escapeHtml(item.name)}" data-display-order="${item.display_order ?? ''}">
           <div class="stock-card-summary">
           <div class="stock-card-emoji"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-stock"></use></svg></div>
-          <div class="stock-card-info stock-edit-trigger" data-product-id="${item.id}">
-            <div class="stock-card-name">${escapeHtml(item.name)}</div>
+          <div class="stock-card-info${stockOrdering ? '' : ' stock-edit-trigger'}" data-product-id="${item.id}">
+            <div class="stock-card-name">${stockOrdering ? `<span class="stock-order-no" aria-hidden="true">${position}</span>` : ''}${escapeHtml(item.name)}</div>
             ${item.spec ? `<div class="stock-card-spec">${escapeHtml(item.spec)}</div>` : ''}
           </div>
           <div class="stock-card-qty">
             <div class="qty-num ${qtyClass}">${formatNum(item.stock_qty)}</div>
             <div class="qty-unit">${escapeHtml(item.unit)}</div>
           </div>
-          <button class="stock-toggle" type="button" aria-expanded="false" aria-controls="stock-actions-${item.id}" aria-label="库存操作：${escapeHtml(item.name)}，${formatNum(item.stock_qty)}${escapeHtml(item.unit)}" title="展开商品操作"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></button>
+          ${stockOrdering ? '' : `<button class="stock-toggle" type="button" aria-expanded="false" aria-controls="stock-actions-${item.id}" aria-label="库存操作：${escapeHtml(item.name)}，${formatNum(item.stock_qty)}${escapeHtml(item.unit)}" title="展开商品操作"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></button>`}
           </div>
-          <div class="stock-card-actions" id="stock-actions-${item.id}">
+          ${stockOrdering ? `<div class="stock-reorder-actions">
+            <button class="btn btn-outline stock-move" type="button" data-id="${item.id}" data-move="-1" aria-label="上移：${escapeHtml(item.name)}，当前第 ${position} 位" ${position === 1 ? 'disabled' : ''}><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-arrow-up"></use></svg><span>上移</span></button>
+            <button class="btn btn-outline stock-move" type="button" data-id="${item.id}" data-move="1" aria-label="下移：${escapeHtml(item.name)}，当前第 ${position} 位" ${position === stockData.length ? 'disabled' : ''}><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-arrow-down"></use></svg><span>下移</span></button>
+          </div>` : ''}
+          ${stockOrdering ? '' : `<div class="stock-card-actions" id="stock-actions-${item.id}">
             <button class="btn btn-sm btn-success stock-quick-in" data-id="${item.id}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(item.unit)}" aria-label="入库：${escapeHtml(item.name)}" title="入库"><span class="stock-action-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-inbound"></use></svg></span><span class="stock-action-label" aria-hidden="true">入库</span></button>
             <button class="btn btn-sm btn-danger stock-quick-out" data-id="${item.id}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(item.unit)}" aria-label="出库：${escapeHtml(item.name)}" title="出库"><span class="stock-action-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-outbound"></use></svg></span><span class="stock-action-label" aria-hidden="true">出库</span></button>
             <button class="btn btn-sm btn-outline stock-edit" data-id="${item.id}" aria-label="编辑：${escapeHtml(item.name)}" title="编辑"><span class="stock-action-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-edit"></use></svg></span><span class="stock-action-label" aria-hidden="true">编辑</span></button>
             <button class="btn btn-sm btn-danger stock-del" data-id="${item.id}" data-name="${escapeHtml(item.name)}" aria-label="删除：${escapeHtml(item.name)}" title="删除"><span class="stock-action-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-delete"></use></svg></span><span class="stock-action-label" aria-hidden="true">删除</span></button>
-          </div>
+          </div>`}
         </div>
       `;
     }).join('');
+
+    if (stockOrdering) {
+      container.querySelectorAll('.stock-move').forEach(btn => {
+        btn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          moveStockItem(btn.dataset.id, Number(btn.dataset.move));
+        });
+      });
+      return;
+    }
 
     container.querySelectorAll('.stock-toggle').forEach(button => {
       button.addEventListener('click', () => {
@@ -588,6 +621,130 @@ async function renderStock() {
     document.getElementById('stockSummary').textContent = '总库存暂时无法读取，请刷新重试';
     setDatabaseStatus(false);
     container.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><p>加载失败，检查网络</p></div>`;
+  }
+}
+
+// ==================== 库存排序 ====================
+
+function setStockOrderingUi() {
+  const button = document.getElementById('stockOrderToggle');
+  const hint = document.getElementById('stockOrderHint');
+  const search = document.getElementById('stockSearch');
+  const addButton = document.getElementById('btnAddProduct');
+  button.textContent = stockOrdering ? '完成' : '调整顺序';
+  button.classList.toggle('btn-primary', stockOrdering);
+  button.classList.toggle('btn-outline', !stockOrdering);
+  button.setAttribute('aria-pressed', String(stockOrdering));
+  hint.hidden = !stockOrdering;
+  hint.textContent = '点 ↑ ↓ 移动商品，点“完成”退出';
+  search.disabled = stockOrdering;
+  search.placeholder = stockOrdering ? '调整顺序时不可搜索' : '搜索商品...';
+  if (addButton) addButton.disabled = stockOrdering;
+}
+
+async function toggleStockOrdering() {
+  if (stockOrderSaving) return;
+  if (stockOrdering) {
+    stockOrdering = false;
+    document.getElementById('stockSearch').value = stockOrderSavedSearch;
+    stockOrderSavedSearch = '';
+    setStockOrderingUi();
+    await renderStock();
+    return;
+  }
+  const search = document.getElementById('stockSearch');
+  try {
+    const rows = orderedEntries(await DB.fetchCurrentStock());
+    if (needsNormalize(rows)) {
+      for (let index = 0; index < rows.length; index++) {
+        const value = index + 1;
+        if (Number(rows[index].display_order) === value) continue;
+        const updated = await DB.updateProductOrder(rows[index].id, value, rows[index].display_order ?? null);
+        if (!updated) throw new Error('商品顺序已在其他设备修改，请刷新后重试');
+      }
+    }
+    stockOrderSavedSearch = search.value;
+    search.value = '';
+    stockOrdering = true;
+    setState('products', []);
+    setStockOrderingUi();
+    await renderStock();
+  } catch (error) {
+    showToast('无法进入调整顺序：' + error.message, 'error');
+    setDatabaseStatus(false);
+  }
+}
+
+function updateStockOrderControls(container) {
+  const cards = [...container.querySelectorAll('.stock-card')];
+  cards.forEach((card, index) => {
+    const number = card.querySelector('.stock-order-no');
+    if (number) number.textContent = String(index + 1);
+    const name = card.dataset.name || '';
+    const up = card.querySelector('.stock-move[data-move="-1"]');
+    const down = card.querySelector('.stock-move[data-move="1"]');
+    if (up) {
+      up.disabled = stockOrderSaving || index === 0;
+      up.setAttribute('aria-label', `上移：${name}，当前第 ${index + 1} 位`);
+    }
+    if (down) {
+      down.disabled = stockOrderSaving || index === cards.length - 1;
+      down.setAttribute('aria-label', `下移：${name}，当前第 ${index + 1} 位`);
+    }
+  });
+}
+
+async function moveStockItem(id, delta) {
+  if (stockOrderSaving || !stockOrdering) return;
+  const container = document.getElementById('stockList');
+  const cards = [...container.querySelectorAll('.stock-card')];
+  const index = cards.findIndex(card => card.dataset.productId === id);
+  const target = index + delta;
+  if (index < 0 || target < 0 || target >= cards.length) return;
+
+  const entries = cards.map(card => ({
+    id: card.dataset.productId,
+    display_order: card.dataset.displayOrder === '' ? null : Number(card.dataset.displayOrder)
+  }));
+  if (!moveEntry(entries, index, delta)) return;
+
+  const first = entries[index];
+  const second = entries[target];
+  const card = cards[index];
+  const neighbor = cards[target];
+  const scrolling = document.scrollingElement || document.documentElement;
+  const scrollTop = scrolling?.scrollTop || 0;
+
+  if (delta < 0) container.insertBefore(card, neighbor);
+  else container.insertBefore(neighbor, card);
+  if (scrolling) scrolling.scrollTop = scrollTop;
+
+  stockOrderSaving = true;
+  container.classList.add('stock-order-busy');
+  updateStockOrderControls(container);
+  const hint = document.getElementById('stockOrderHint');
+  hint.textContent = '正在保存…';
+  try {
+    await DB.swapProductOrder(first, second);
+    card.dataset.displayOrder = second.display_order == null ? '' : String(second.display_order);
+    neighbor.dataset.displayOrder = first.display_order == null ? '' : String(first.display_order);
+    setState('products', []);
+    stockOrderSaving = false;
+    container.classList.remove('stock-order-busy');
+    updateStockOrderControls(container);
+    hint.textContent = '已保存 · 点“完成”退出';
+  } catch (error) {
+    // 先在本地换回原位置，离线时也不会把列表刷成“加载失败”。
+    if (delta < 0) container.insertBefore(neighbor, card);
+    else container.insertBefore(card, neighbor);
+    stockOrderSaving = false;
+    container.classList.remove('stock-order-busy');
+    updateStockOrderControls(container);
+    showToast('顺序未保存：' + (error.message || '请检查网络'), 'error');
+    hint.textContent = '点 ↑ ↓ 移动商品，点“完成”退出';
+    if (error.code === 'ORDER_CHANGED' || error.code === 'ORDER_ROLLBACK_FAILED') {
+      await renderStock().catch(() => {});
+    }
   }
 }
 

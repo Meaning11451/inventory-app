@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/app-icon-180.png?v=18">
   <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32x32.png?v=14">
   <title>三胜达进销存</title>
-  <link rel="stylesheet" href="./css/style.css?v=28">
+  <link rel="stylesheet" href="./css/style.css?v=29">
 </head>
 <body>
   <svg class="icon-defs" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -29,6 +29,8 @@
       <symbol id="icon-install" viewBox="0 0 24 24"><path d="M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5"/></symbol>
       <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
       <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="icon-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+      <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
     </defs>
   </svg>
 
@@ -121,6 +123,10 @@
         <button id="btnAddProduct" class="btn btn-primary" style="flex-shrink:0;padding:10px 14px;">＋ 添加</button>
       </div>
       <div id="stockSummary" class="stock-summary" role="status" aria-live="polite"></div>
+      <div id="stockOrderToolbar" class="stock-toolbar">
+        <button id="stockOrderToggle" class="btn btn-sm btn-outline" type="button" aria-pressed="false">调整顺序</button>
+        <span id="stockOrderHint" class="form-hint stock-order-hint" role="status" aria-live="polite" hidden></span>
+      </div>
       <details id="openingStockPanel" class="opening-panel">
         <summary>导入期初库存</summary>
         <p class="opening-intro">从管家婆的“库存状况”Excel 开始新账。只结转现有库存，旧经营历程继续在原电脑查询。</p>
@@ -529,6 +535,6 @@
   <script src="./vendor/xlsx.full.min.js"></script>
 
   <!-- 应用 -->
-  <script type="module" src="./js/app.js?v=28"></script>
+  <script type="module" src="./js/app.js?v=29"></script>
 </body>
 </html>

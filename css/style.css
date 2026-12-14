@@ -353,6 +353,51 @@ body {
   #page-stock .opening-panel[open] { padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-surface); }
 }
 
+/* === Stock Reorder === */
+.stock-toolbar { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; flex-wrap: wrap; }
+.stock-toolbar .btn { min-height: 44px; min-width: 44px; flex-shrink: 0; }
+.stock-order-hint { margin: 0; color: var(--color-text-secondary); }
+
+.search-bar input:disabled { background: var(--color-bg); color: var(--color-text-muted); cursor: not-allowed; }
+
+.stock-order-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  font-size: 0.75rem;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+
+.stock-reorder-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 6px 12px 12px;
+}
+.stock-reorder-actions .btn { min-height: 44px; min-width: 44px; padding: 8px 10px; }
+.stock-reorder-actions .ui-icon { width: 18px; height: 18px; }
+.stock-reorder-actions .btn:disabled { cursor: not-allowed; opacity: 0.45; }
+#stockList.stock-order-busy .stock-reorder-actions { pointer-events: none; opacity: 0.7; }
+
+/* 排序模式下不显示普通展开操作（JS 也不再渲染它们） */
+#stockList.stock-ordering .stock-toggle,
+#stockList.stock-ordering .stock-card-actions { display: none; }
+
+/* 桌面端：排序模式下卡片改为块级，按钮行独占一行 */
+@media (min-width: 768px) {
+  #stockList.stock-ordering .stock-card { display: block; padding: 12px; }
+  #stockList.stock-ordering .stock-card-summary { display: flex; align-items: center; gap: 14px; }
+  #stockList.stock-ordering .stock-reorder-actions { padding: 10px 0 0; }
+}
+
 .qty-positive { color: var(--color-success); }
 .qty-zero { color: var(--color-text-muted); }
 .qty-negative { color: var(--color-danger); }
